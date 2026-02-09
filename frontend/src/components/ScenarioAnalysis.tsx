@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { Crosshair, TrendingUp, TrendingDown, Loader2, Swords, Target, Activity } from 'lucide-react';
-import { runScenario } from '../api/simulation';
-import type { Team, Match, ScenarioResult } from '../types';
-import { getTeamTag } from '../utils/teamTags';
+import { Crosshair, TrendingUp, TrendingDown, Loader2, Swords, Check, X, Calendar } from 'lucide-react';
+import { runMultiScenario } from '../api/simulation';
+import type { Team, Match, CompletedMatch, MultiScenarioResult, TeamConstraint, ExampleMatchResult } from '../types';
+import { getTeamTag, getTeamLogo } from '../utils/teamTags';
 
 interface ScenarioAnalysisProps {
   teams: Team[];
   matches: Match[];
+  completedMatches: CompletedMatch[];
   qualificationCutoff: number;
   numSimulations: number;
   mainResult: {
@@ -14,29 +15,54 @@ interface ScenarioAnalysisProps {
   } | null;
 }
 
+type ConstraintState = 'none' | 'must_qualify' | 'must_not_qualify';
+
 export function ScenarioAnalysis({
   teams,
   matches,
+  completedMatches,
   qualificationCutoff,
   numSimulations,
   mainResult,
 }: ScenarioAnalysisProps) {
-  const [selectedTeam, setSelectedTeam] = useState<string>('Karmine Corp');
-  const [condition, setCondition] = useState<'misses_playoffs' | 'makes_playoffs'>('misses_playoffs');
+  const [constraints, setConstraints] = useState<Record<string, ConstraintState>>({});
   const [isLoading, setIsLoading] = useState(false);
-  const [scenarioResult, setScenarioResult] = useState<ScenarioResult | null>(null);
+  const [scenarioResult, setScenarioResult] = useState<MultiScenarioResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const toggleConstraint = (teamName: string, target: 'must_qualify' | 'must_not_qualify') => {
+    setConstraints((prev) => {
+      const current = prev[teamName] || 'none';
+      if (current === target) {
+        const next = { ...prev };
+        delete next[teamName];
+        return next;
+      }
+      return { ...prev, [teamName]: target };
+    });
+  };
+
+  const activeConstraints: TeamConstraint[] = Object.entries(constraints)
+    .filter(([, state]) => state !== 'none')
+    .map(([team, condition]) => ({
+      team,
+      condition: condition as 'must_qualify' | 'must_not_qualify',
+    }));
+
+  const mustQualifyTeams = activeConstraints.filter((c) => c.condition === 'must_qualify');
+  const mustNotQualifyTeams = activeConstraints.filter((c) => c.condition === 'must_not_qualify');
+
   const runScenarioAnalysis = async () => {
+    if (activeConstraints.length === 0) return;
     setIsLoading(true);
     setError(null);
 
     try {
-      const result = await runScenario({
+      const result = await runMultiScenario({
         teams,
         matches,
-        target_team: selectedTeam,
-        condition,
+        completed_matches: completedMatches,
+        constraints: activeConstraints,
         num_simulations: numSimulations,
         qualification_cutoff: qualificationCutoff,
       });
@@ -60,82 +86,152 @@ export function ScenarioAnalysis({
           const diff = mainProb !== null ? prob - mainProb : 0;
           return { name, prob, mainProb, diff };
         })
-        .filter((t) => t.name !== selectedTeam)
+        .filter((t) => !activeConstraints.some((c) => c.team === t.name))
         .sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff))
     : [];
 
+  const groupMatchesByDay = (exampleScenario: ExampleMatchResult[]) => {
+    const groups: { day: string; matches: { match: Match; result: ExampleMatchResult }[] }[] = [];
+    const dayMap = new Map<string, { match: Match; result: ExampleMatchResult }[]>();
+
+    exampleScenario.forEach((result, idx) => {
+      const match = matches[idx];
+      const day = match?.day || 'Matches';
+
+      if (!dayMap.has(day)) {
+        dayMap.set(day, []);
+      }
+      dayMap.get(day)!.push({ match, result });
+    });
+
+    dayMap.forEach((matchList, day) => {
+      groups.push({ day, matches: matchList });
+    });
+
+    return groups;
+  };
+
   return (
-    <div className="card card-glow p-5 mt-6">
+    <div className="card p-5 mt-6">
       <div className="card-header mb-5">
-        <Crosshair size={18} />
+        <Crosshair size={18} className="text-[var(--accent)]" />
         <span>Scenario Analysis</span>
       </div>
 
-      {/* Controls */}
-      <div className="grid md:grid-cols-3 gap-4 mb-5">
-        <div>
-          <label className="flex items-center gap-2 text-xs font-display tracking-wider text-[var(--text-muted)] mb-2">
-            <Target size={12} />
-            Target Team
-          </label>
-          <select
-            value={selectedTeam}
-            onChange={(e) => setSelectedTeam(e.target.value)}
-            disabled={isLoading}
-            className="select w-full"
-          >
-            {teams.map((t) => (
-              <option key={t.name} value={t.name}>
-                {t.name}
-              </option>
-            ))}
-          </select>
+      {/* Qualification Constraints Grid */}
+      <div className="mb-5">
+        <h4 className="text-sm font-semibold mb-1">Qualification constraints</h4>
+        <p className="text-xs text-[var(--text-muted)] mb-4">
+          Select teams that must qualify (top {qualificationCutoff}) and those that must not qualify.
+        </p>
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+          {teams.map((team) => {
+            const state = constraints[team.name] || 'none';
+            return (
+              <div
+                key={team.name}
+                className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border)] p-3"
+              >
+                <div className="flex items-center gap-2 mb-2">
+                  <img
+                    src={getTeamLogo(team.name)}
+                    alt={team.name}
+                    className="w-5 h-5 object-contain flex-shrink-0"
+                  />
+                  <span className="text-xs font-semibold text-[var(--text-primary)] truncate" title={team.name}>
+                    {getTeamTag(team.name)}
+                  </span>
+                </div>
+                <div className="flex gap-1">
+                  <button
+                    onClick={() => toggleConstraint(team.name, 'must_qualify')}
+                    disabled={isLoading}
+                    className={`
+                      flex-1 flex items-center justify-center rounded py-1.5 text-xs font-medium transition-all
+                      ${state === 'must_qualify'
+                        ? 'bg-[var(--green)] text-white'
+                        : 'bg-[var(--bg-card)] text-[var(--text-muted)] border border-[var(--border)] hover:border-[var(--green-border)] hover:text-[var(--green)]'
+                      }
+                    `}
+                  >
+                    <Check size={14} />
+                  </button>
+                  <button
+                    onClick={() => toggleConstraint(team.name, 'must_not_qualify')}
+                    disabled={isLoading}
+                    className={`
+                      flex-1 flex items-center justify-center rounded py-1.5 text-xs font-medium transition-all
+                      ${state === 'must_not_qualify'
+                        ? 'bg-[var(--red)] text-white'
+                        : 'bg-[var(--bg-card)] text-[var(--text-muted)] border border-[var(--border)] hover:border-[var(--red-border)] hover:text-[var(--red)]'
+                      }
+                    `}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
+      </div>
 
-        <div>
-          <label className="flex items-center gap-2 text-xs font-display tracking-wider text-[var(--text-muted)] mb-2">
-            <Activity size={12} />
-            Condition
-          </label>
-          <select
-            value={condition}
-            onChange={(e) => setCondition(e.target.value as 'misses_playoffs' | 'makes_playoffs')}
-            disabled={isLoading}
-            className="select w-full"
-          >
-            <option value="misses_playoffs">Misses Playoffs</option>
-            <option value="makes_playoffs">Makes Playoffs</option>
-          </select>
+      {/* Active Constraint Badges */}
+      {activeConstraints.length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-5">
+          {mustQualifyTeams.length > 0 && (
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--green-muted)] border border-[var(--green-border)]">
+              <span className="text-[11px] font-medium text-[var(--green)]">Must qualify:</span>
+              {mustQualifyTeams.map((c) => (
+                <span key={c.team} className="text-xs font-bold text-[var(--green)]">
+                  {getTeamTag(c.team)}
+                </span>
+              ))}
+            </div>
+          )}
+          {mustNotQualifyTeams.length > 0 && (
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--red-muted)] border border-[var(--red-border)]">
+              <span className="text-[11px] font-medium text-[var(--red)]">Must not qualify:</span>
+              {mustNotQualifyTeams.map((c) => (
+                <span key={c.team} className="text-xs font-bold text-[var(--red)]">
+                  {getTeamTag(c.team)}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
+      )}
 
-        <div className="flex items-end">
-          <button
-            onClick={runScenarioAnalysis}
-            disabled={isLoading}
-            className={`
-              btn w-full py-2.5 text-sm flex items-center justify-center gap-2
-              ${isLoading
-                ? 'bg-[var(--magenta-700)] cursor-wait text-white'
-                : 'bg-gradient-to-r from-[var(--magenta-600)] to-[var(--magenta-500)] text-white border border-[var(--magenta-400)] hover:shadow-[0_0_20px_var(--magenta-glow)]'
-              }
-            `}
-          >
-            {isLoading ? (
-              <>
-                <Loader2 size={16} className="animate-spin" />
-                Analyzing...
-              </>
-            ) : (
-              'Analyze Scenario'
-            )}
-          </button>
-        </div>
+      {/* Analyze Button */}
+      <div className="mb-5">
+        <button
+          onClick={runScenarioAnalysis}
+          disabled={isLoading || activeConstraints.length === 0}
+          className={`
+            btn w-full md:w-auto px-8 py-2.5 text-sm flex items-center justify-center gap-2
+            ${isLoading
+              ? 'bg-[var(--magenta)] opacity-80 cursor-wait text-white'
+              : activeConstraints.length === 0
+                ? 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border)] cursor-not-allowed'
+                : 'bg-[var(--magenta)] text-white hover:opacity-90'
+            }
+          `}
+        >
+          {isLoading ? (
+            <>
+              <Loader2 size={16} className="animate-spin" />
+              Analyzing...
+            </>
+          ) : (
+            'Analyze Scenario'
+          )}
+        </button>
       </div>
 
       {/* Error */}
       {error && (
-        <div className="p-3 rounded-lg bg-[var(--red-900)]/20 border border-[var(--red-600)]/30 mb-4">
-          <p className="font-mono text-xs text-[var(--red-400)]">{error}</p>
+        <div className="p-3 rounded-lg bg-[var(--red-muted)] border border-[var(--red-border)] mb-4">
+          <p className="text-xs text-[var(--red)]">{error}</p>
         </div>
       )}
 
@@ -143,46 +239,123 @@ export function ScenarioAnalysis({
       {scenarioResult && (
         <div className="space-y-5 animate-fade-in">
           {/* Scenario Summary */}
-          <div className="rounded-lg bg-[var(--bg-deep)] border border-[var(--border-subtle)] p-4">
-            <h4 className="font-display text-sm tracking-wider mb-3">
-              Scenario:{' '}
-              <span className="text-[var(--cyan-400)]">{getTeamTag(scenarioResult.target_team)}</span>{' '}
-              <span className={condition === 'misses_playoffs' ? 'text-[var(--red-400)]' : 'text-[var(--green-400)]'}>
-                {condition === 'misses_playoffs' ? 'misses' : 'makes'} playoffs
-              </span>
-            </h4>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div className="p-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-                <p className="font-display text-[10px] tracking-wider text-[var(--text-muted)] mb-1">Probability</p>
-                <p className="font-mono text-2xl font-bold text-[var(--magenta-400)]">
+          <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border)] p-4">
+            <h4 className="text-sm font-semibold mb-3">Scenario Probability</h4>
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+              <div className="p-3 rounded-lg bg-[var(--bg-card)]">
+                <p className="text-[11px] text-[var(--text-muted)] mb-1">Probability</p>
+                <p className="text-2xl font-bold text-[var(--magenta)]">
                   {(scenarioResult.scenario_probability * 100).toFixed(1)}%
                 </p>
               </div>
-              <div className="p-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-                <p className="font-display text-[10px] tracking-wider text-[var(--text-muted)] mb-1">Occurrences</p>
-                <p className="font-mono text-xl font-bold text-[var(--text-primary)]">
+              <div className="p-3 rounded-lg bg-[var(--bg-card)]">
+                <p className="text-[11px] text-[var(--text-muted)] mb-1">Occurrences</p>
+                <p className="text-xl font-bold text-[var(--text-primary)]">
                   {scenarioResult.scenario_count.toLocaleString()}
                 </p>
               </div>
-              <div className="p-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-                <p className="font-display text-[10px] tracking-wider text-[var(--text-muted)] mb-1">Out Of</p>
-                <p className="font-mono text-xl font-bold text-[var(--text-primary)]">
+              <div className="p-3 rounded-lg bg-[var(--bg-card)]">
+                <p className="text-[11px] text-[var(--text-muted)] mb-1">Out Of</p>
+                <p className="text-xl font-bold text-[var(--text-primary)]">
                   {scenarioResult.total_simulations.toLocaleString()}
-                </p>
-              </div>
-              <div className="p-3 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-                <p className="font-display text-[10px] tracking-wider text-[var(--text-muted)] mb-1">{getTeamTag(selectedTeam)} Avg W</p>
-                <p className="font-mono text-xl font-bold text-[var(--amber-400)]">
-                  {scenarioResult.expected_wins[selectedTeam]?.toFixed(1) ?? '-'}
                 </p>
               </div>
             </div>
           </div>
 
+          {/* Example Scenario */}
+          {scenarioResult.scenario_count > 0 && scenarioResult.example_scenario.length > 0 && (
+            <div className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border)] p-4">
+              <div className="flex items-center gap-2 mb-4">
+                <Calendar size={16} className="text-[var(--amber)]" />
+                <h4 className="text-sm font-semibold">Example scenario</h4>
+              </div>
+
+              {/* Week Header */}
+              <div className="mb-4">
+                <span className="text-xs font-semibold tracking-wide text-[var(--amber)]">
+                  WEEK OF 6 F&Eacute;VR. - 9 F&Eacute;VR.
+                </span>
+              </div>
+
+              {/* Match Groups by Day */}
+              <div className="flex flex-col md:flex-row gap-6">
+                {groupMatchesByDay(scenarioResult.example_scenario).map((group) => (
+                  <div key={group.day} className="flex-1">
+                    <h5 className="text-sm text-[var(--text-secondary)] mb-3 pb-2 border-b border-[var(--border)]">
+                      {group.day}
+                    </h5>
+                    <div className="space-y-2">
+                      {group.matches.map(({ result }, idx) => {
+                        const isTeamAWinner = result.winner === result.teamA;
+                        const isTeamBWinner = result.winner === result.teamB;
+
+                        return (
+                          <div
+                            key={idx}
+                            className="flex items-center gap-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border)] px-3 py-2"
+                          >
+                            {/* Team A */}
+                            <div
+                              className={`
+                                flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-all
+                                ${isTeamAWinner ? 'bg-[var(--accent-muted)] border border-[var(--accent-border)]' : ''}
+                              `}
+                            >
+                              <img
+                                src={getTeamLogo(result.teamA)}
+                                alt={result.teamA}
+                                className="w-4 h-4 object-contain flex-shrink-0"
+                              />
+                              <span
+                                className={`text-xs font-bold ${
+                                  isTeamAWinner ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+                                }`}
+                              >
+                                {getTeamTag(result.teamA)}
+                              </span>
+                            </div>
+
+                            <span className="text-[10px] text-[var(--text-muted)]">vs</span>
+
+                            {/* Team B */}
+                            <div
+                              className={`
+                                flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-all
+                                ${isTeamBWinner ? 'bg-[var(--accent-muted)] border border-[var(--accent-border)]' : ''}
+                              `}
+                            >
+                              <img
+                                src={getTeamLogo(result.teamB)}
+                                alt={result.teamB}
+                                className="w-4 h-4 object-contain flex-shrink-0"
+                              />
+                              <span
+                                className={`text-xs font-bold ${
+                                  isTeamBWinner ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+                                }`}
+                              >
+                                {getTeamTag(result.teamB)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <p className="text-[11px] text-[var(--text-muted)] mt-4">
+                One possible set of match results where all constraints are satisfied
+              </p>
+            </div>
+          )}
+
           {/* Impact Table */}
           {scenarioResult.scenario_count > 0 && (
             <div>
-              <h4 className="font-display text-xs tracking-wider text-[var(--text-muted)] mb-3">
+              <h4 className="text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wide mb-3">
                 Impact on Other Teams
               </h4>
               <div className="overflow-x-auto">
@@ -198,22 +371,22 @@ export function ScenarioAnalysis({
                   <tbody>
                     {sortedTeamsByImpact.slice(0, 8).map(({ name, prob, mainProb, diff }) => (
                       <tr key={name} className="table-row">
-                        <td className="py-2 font-mono font-semibold text-[var(--text-secondary)]" title={name}>
+                        <td className="py-2 font-semibold text-[var(--text-secondary)]" title={name}>
                           {getTeamTag(name)}
                         </td>
-                        <td className="py-2 text-right font-mono text-[var(--text-muted)]">
+                        <td className="py-2 text-right text-[var(--text-muted)]">
                           {mainProb !== null ? `${(mainProb * 100).toFixed(1)}%` : '-'}
                         </td>
-                        <td className="py-2 text-right font-mono text-[var(--text-primary)]">
+                        <td className="py-2 text-right text-[var(--text-primary)]">
                           {(prob * 100).toFixed(1)}%
                         </td>
                         <td className="py-2 text-right">
                           <span
-                            className={`flex items-center justify-end gap-1 font-mono font-semibold ${
+                            className={`flex items-center justify-end gap-1 font-semibold ${
                               diff > 0.01
-                                ? 'text-[var(--green-400)]'
+                                ? 'text-[var(--green)]'
                                 : diff < -0.01
-                                  ? 'text-[var(--red-400)]'
+                                  ? 'text-[var(--red)]'
                                   : 'text-[var(--text-muted)]'
                             }`}
                           >
@@ -235,8 +408,8 @@ export function ScenarioAnalysis({
           {scenarioResult.scenario_count > 0 && scenarioResult.key_matches && scenarioResult.key_matches.length > 0 && (
             <div>
               <div className="flex items-center gap-2 mb-3">
-                <Swords size={16} className="text-[var(--magenta-400)]" />
-                <h4 className="font-display text-xs tracking-wider text-[var(--text-muted)]">
+                <Swords size={16} className="text-[var(--magenta)]" />
+                <h4 className="text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wide">
                   Key Match Results in This Scenario
                 </h4>
               </div>
@@ -259,31 +432,25 @@ export function ScenarioAnalysis({
                   return (
                     <div
                       key={idx}
-                      className="flex items-center justify-between bg-[var(--bg-deep)] border border-[var(--border-subtle)] rounded-lg px-4 py-2.5 hover:border-[var(--magenta-600)] transition-colors"
+                      className="flex items-center justify-between bg-[var(--bg-surface)] border border-[var(--border)] rounded-lg px-4 py-2.5 hover:border-[var(--border-hover)] transition-colors"
                     >
-                      <div className="flex items-center gap-3 font-mono">
-                        <span
-                          className="font-bold text-[var(--green-400)]"
-                          title={winnerName}
-                        >
+                      <div className="flex items-center gap-3">
+                        <span className="font-bold text-[var(--green)]" title={winnerName}>
                           {winnerTag}
                         </span>
                         <span className="text-[var(--text-muted)] text-xs">beats</span>
-                        <span
-                          className="font-bold text-[var(--red-400)]"
-                          title={loserName}
-                        >
+                        <span className="font-bold text-[var(--red)]" title={loserName}>
                           {loserTag}
                         </span>
                       </div>
-                      <div className="font-mono font-bold text-[var(--magenta-400)]">
+                      <div className="font-bold text-[var(--magenta)]">
                         {(winRate * 100).toFixed(0)}%
                       </div>
                     </div>
                   );
                 })}
               </div>
-              <p className="font-mono text-[10px] text-[var(--text-muted)] mt-3 opacity-70">
+              <p className="text-[11px] text-[var(--text-muted)] mt-3">
                 Matches where one outcome is significantly more common when this scenario occurs
               </p>
             </div>
@@ -292,10 +459,8 @@ export function ScenarioAnalysis({
           {/* Empty State */}
           {scenarioResult.scenario_count === 0 && (
             <div className="text-center py-8">
-              <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-[var(--bg-deep)] border border-[var(--border-subtle)] flex items-center justify-center">
-                <Crosshair size={24} className="text-[var(--text-muted)]" />
-              </div>
-              <p className="font-mono text-sm text-[var(--text-muted)]">
+              <Crosshair size={24} className="mx-auto mb-3 text-[var(--text-muted)]" />
+              <p className="text-sm text-[var(--text-muted)]">
                 This scenario never occurred in {scenarioResult.total_simulations.toLocaleString()} simulations.
               </p>
             </div>

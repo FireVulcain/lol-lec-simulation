@@ -29,10 +29,10 @@ export function TeamTable({ teams, onChange, disabled }: TeamTableProps) {
   };
 
   return (
-    <div className="card card-glow p-5">
+    <div className="card p-5">
       <div className="flex items-center justify-between mb-5">
         <div className="card-header">
-          <Users size={18} />
+          <Users size={18} className="text-[var(--accent)]" />
           <span>Current Standings</span>
         </div>
         <button
@@ -58,12 +58,12 @@ export function TeamTable({ teams, onChange, disabled }: TeamTableProps) {
           <tbody>
             {teams.map((team, index) => (
               <tr key={index} className="table-row group">
-                <td className="py-3">
-                  <div className="w-8 h-8 rounded flex items-center justify-center font-display text-sm font-bold bg-[var(--bg-deep)] border border-[var(--border-subtle)] text-[var(--text-muted)] group-hover:border-[var(--cyan-600)] group-hover:text-[var(--cyan-400)] transition-all">
+                <td className="py-2.5">
+                  <div className="w-7 h-7 rounded flex items-center justify-center text-sm font-semibold bg-[var(--bg-surface)] text-[var(--text-muted)]">
                     {index + 1}
                   </div>
                 </td>
-                <td className="py-3">
+                <td className="py-2.5">
                   <input
                     type="text"
                     value={team.name}
@@ -72,24 +72,24 @@ export function TeamTable({ teams, onChange, disabled }: TeamTableProps) {
                     className="input w-full text-sm"
                   />
                 </td>
-                <td className="py-3 px-2">
+                <td className="py-2.5 px-2">
                   <input
                     type="number"
                     min="0"
                     value={team.wins}
                     onChange={(e) => updateTeam(index, 'wins', e.target.value)}
                     disabled={disabled}
-                    className="input w-full text-center font-mono font-semibold text-[var(--cyan-400)]"
+                    className="input w-full text-center font-semibold text-[var(--accent)]"
                   />
                 </td>
-                <td className="py-3">
+                <td className="py-2.5">
                   <button
                     onClick={() => removeTeam(index)}
                     disabled={disabled || teams.length <= 2}
-                    className="btn btn-ghost p-2 text-[var(--text-muted)] hover:text-[var(--red-400)] disabled:opacity-30"
+                    className="btn btn-ghost p-2 hover:text-[var(--red)]"
                     title="Remove team"
                   >
-                    <Trash2 size={16} />
+                    <Trash2 size={15} />
                   </button>
                 </td>
               </tr>
@@ -98,10 +98,10 @@ export function TeamTable({ teams, onChange, disabled }: TeamTableProps) {
         </table>
       </div>
 
-      <div className="mt-4 pt-4 border-t border-[var(--border-subtle)]">
-        <div className="flex items-center justify-between text-xs font-mono text-[var(--text-muted)]">
+      <div className="mt-4 pt-4 border-t border-[var(--border)]">
+        <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
           <span>{teams.length} teams registered</span>
-          <span className="text-[var(--cyan-500)]">
+          <span className="text-[var(--text-secondary)]">
             Total matches: {(teams.length * (teams.length - 1)) / 2}
           </span>
         </div>

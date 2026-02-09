@@ -1,4 +1,4 @@
-import { Settings, Cpu, Target, Gamepad2 } from 'lucide-react';
+import { Settings, Target } from 'lucide-react';
 import type { SimulationSettings } from '../types';
 
 interface SettingsPanelProps {
@@ -24,17 +24,16 @@ export function SettingsPanel({ settings, teamCount, onChange, disabled }: Setti
   );
 
   return (
-    <div className="card card-glow p-5">
+    <div className="card p-5">
       <div className="card-header mb-5">
-        <Settings size={18} />
-        <span>Simulation Config</span>
+        <Settings size={18} className="text-[var(--accent)]" />
+        <span>Settings</span>
       </div>
 
       <div className="space-y-5">
         {/* Simulation Count */}
         <div>
-          <label className="flex items-center gap-2 text-xs font-display tracking-wider text-[var(--text-muted)] mb-2">
-            <Cpu size={12} />
+          <label className="text-xs font-medium text-[var(--text-muted)] mb-2 block">
             Iterations
           </label>
           <select
@@ -51,15 +50,14 @@ export function SettingsPanel({ settings, teamCount, onChange, disabled }: Setti
               </option>
             ))}
           </select>
-          <p className="text-[10px] font-mono text-[var(--text-muted)] mt-1.5 opacity-70">
+          <p className="text-[11px] text-[var(--text-muted)] mt-1.5">
             Higher iterations = more accurate results
           </p>
         </div>
 
         {/* Qualification Cutoff */}
         <div>
-          <label className="flex items-center gap-2 text-xs font-display tracking-wider text-[var(--text-muted)] mb-2">
-            <Target size={12} />
+          <label className="text-xs font-medium text-[var(--text-muted)] mb-2 block">
             Playoff Cutoff
           </label>
           <select
@@ -76,15 +74,11 @@ export function SettingsPanel({ settings, teamCount, onChange, disabled }: Setti
               </option>
             ))}
           </select>
-          <p className="text-[10px] font-mono text-[var(--text-muted)] mt-1.5 opacity-70">
-            Teams in top {settings.qualificationCutoff} advance to playoffs
-          </p>
         </div>
 
         {/* Match Format */}
         <div>
-          <label className="flex items-center gap-2 text-xs font-display tracking-wider text-[var(--text-muted)] mb-2">
-            <Gamepad2 size={12} />
+          <label className="text-xs font-medium text-[var(--text-muted)] mb-2 block">
             Match Format
           </label>
           <div className="grid grid-cols-2 gap-2">
@@ -93,10 +87,7 @@ export function SettingsPanel({ settings, teamCount, onChange, disabled }: Setti
               disabled={disabled}
               className={`
                 btn text-xs py-2.5 transition-all
-                ${settings.format === 'bo1'
-                  ? 'btn-primary'
-                  : 'btn-secondary'
-                }
+                ${settings.format === 'bo1' ? 'btn-primary' : 'btn-secondary'}
               `}
             >
               Best of 1
@@ -106,38 +97,34 @@ export function SettingsPanel({ settings, teamCount, onChange, disabled }: Setti
               disabled={disabled}
               className={`
                 btn text-xs py-2.5 transition-all
-                ${settings.format === 'bo3'
-                  ? 'btn-primary'
-                  : 'btn-secondary'
-                }
+                ${settings.format === 'bo3' ? 'btn-primary' : 'btn-secondary'}
               `}
             >
               Best of 3
             </button>
           </div>
-          <p className="text-[10px] font-mono text-[var(--text-muted)] mt-1.5 opacity-70">
+          <p className="text-[11px] text-[var(--text-muted)] mt-1.5">
             Display only - all matches simulated as single wins
           </p>
         </div>
       </div>
 
       {/* Stats Summary */}
-      <div className="mt-6 pt-4 border-t border-[var(--border-subtle)]">
+      <div className="mt-6 pt-4 border-t border-[var(--border)]">
         <div className="grid grid-cols-2 gap-3">
-          <div className="p-3 rounded-lg bg-[var(--bg-deep)] border border-[var(--border-subtle)]">
-            <div className="font-display text-[10px] tracking-wider text-[var(--text-muted)] mb-1">
-              Total Sims
-            </div>
-            <div className="font-mono text-lg font-bold text-[var(--cyan-400)]">
+          <div className="p-3 rounded-lg bg-[var(--bg-surface)]">
+            <div className="text-[11px] text-[var(--text-muted)] mb-1">Total Sims</div>
+            <div className="text-lg font-bold text-[var(--accent)]">
               {(settings.numSimulations / 1000).toFixed(0)}K
             </div>
           </div>
-          <div className="p-3 rounded-lg bg-[var(--bg-deep)] border border-[var(--border-subtle)]">
-            <div className="font-display text-[10px] tracking-wider text-[var(--text-muted)] mb-1">
-              Cutoff
-            </div>
-            <div className="font-mono text-lg font-bold text-[var(--green-400)]">
-              #{settings.qualificationCutoff}
+          <div className="p-3 rounded-lg bg-[var(--bg-surface)]">
+            <div className="text-[11px] text-[var(--text-muted)] mb-1">Cutoff</div>
+            <div className="text-lg font-bold text-[var(--green)]">
+              <span className="flex items-center gap-1">
+                <Target size={14} />
+                #{settings.qualificationCutoff}
+              </span>
             </div>
           </div>
         </div>

@@ -36,10 +36,10 @@ export function MatchEditor({ matches, teams, onChange, disabled }: MatchEditorP
   };
 
   return (
-    <div className="card card-glow p-5">
+    <div className="card p-5">
       <div className="flex items-center justify-between mb-5">
         <div className="card-header">
-          <Calendar size={18} />
+          <Calendar size={18} className="text-[var(--accent)]" />
           <span>Remaining Matches</span>
         </div>
         <button
@@ -54,13 +54,11 @@ export function MatchEditor({ matches, teams, onChange, disabled }: MatchEditorP
 
       {matches.length === 0 ? (
         <div className="text-center py-10">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-[var(--bg-deep)] border border-[var(--border-subtle)] flex items-center justify-center">
-            <Swords size={24} className="text-[var(--text-muted)]" />
-          </div>
-          <p className="font-mono text-sm text-[var(--text-muted)]">
+          <Swords size={24} className="mx-auto mb-3 text-[var(--text-muted)]" />
+          <p className="text-sm text-[var(--text-muted)]">
             No remaining matches scheduled
           </p>
-          <p className="font-mono text-xs text-[var(--text-muted)] mt-1 opacity-60">
+          <p className="text-xs text-[var(--text-muted)] mt-1 opacity-60">
             Add matches to simulate the rest of the season
           </p>
         </div>
@@ -72,8 +70,8 @@ export function MatchEditor({ matches, teams, onChange, disabled }: MatchEditorP
               className={`
                 flex items-center gap-3 p-3 rounded-lg transition-all
                 ${isInvalidMatch(match)
-                  ? 'bg-[var(--red-900)]/20 border border-[var(--red-600)]/50'
-                  : 'bg-[var(--bg-deep)] border border-[var(--border-subtle)] hover:border-[var(--cyan-700)]'
+                  ? 'bg-[var(--red-muted)] border border-[var(--red-border)]'
+                  : 'bg-[var(--bg-surface)] border border-[var(--border)] hover:border-[var(--border-hover)]'
                 }
               `}
             >
@@ -92,11 +90,7 @@ export function MatchEditor({ matches, teams, onChange, disabled }: MatchEditorP
                 </select>
               </div>
 
-              <div className="flex items-center gap-2 px-2">
-                <div className="w-8 h-8 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center">
-                  <Swords size={14} className="text-[var(--magenta-400)]" />
-                </div>
-              </div>
+              <span className="text-xs text-[var(--text-muted)] font-medium px-1">vs</span>
 
               <div className="flex-1 min-w-0">
                 <select
@@ -116,10 +110,10 @@ export function MatchEditor({ matches, teams, onChange, disabled }: MatchEditorP
               <button
                 onClick={() => removeMatch(index)}
                 disabled={disabled}
-                className="btn btn-ghost p-2 text-[var(--text-muted)] hover:text-[var(--red-400)] disabled:opacity-30"
+                className="btn btn-ghost p-2 hover:text-[var(--red)]"
                 title="Remove match"
               >
-                <Trash2 size={16} />
+                <Trash2 size={15} />
               </button>
             </div>
           ))}
@@ -127,20 +121,20 @@ export function MatchEditor({ matches, teams, onChange, disabled }: MatchEditorP
       )}
 
       {matches.some(isInvalidMatch) && (
-        <div className="mt-4 p-3 rounded-lg bg-[var(--red-900)]/20 border border-[var(--red-600)]/30">
-          <p className="font-mono text-xs text-[var(--red-400)]">
+        <div className="mt-4 p-3 rounded-lg bg-[var(--red-muted)] border border-[var(--red-border)]">
+          <p className="text-xs text-[var(--red)]">
             Warning: A team cannot play against itself
           </p>
         </div>
       )}
 
-      <div className="mt-4 pt-4 border-t border-[var(--border-subtle)]">
-        <div className="flex items-center justify-between text-xs font-mono">
+      <div className="mt-4 pt-4 border-t border-[var(--border)]">
+        <div className="flex items-center justify-between text-xs">
           <span className="text-[var(--text-muted)]">
             {matches.length} match{matches.length !== 1 ? 'es' : ''} remaining
           </span>
           {matches.length > 0 && (
-            <span className="text-[var(--magenta-400)]">
+            <span className="text-[var(--text-secondary)]">
               {matches.filter(m => !isInvalidMatch(m)).length} valid
             </span>
           )}

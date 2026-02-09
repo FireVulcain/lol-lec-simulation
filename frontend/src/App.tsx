@@ -1,53 +1,15 @@
-import { useState } from "react";
-import { Trophy, AlertCircle, Zap, BarChart3 } from "lucide-react";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { AlertCircle, ChevronDown, ChevronUp, Loader2 } from "lucide-react";
 import { TeamTable } from "./components/TeamTable";
-import { MatchEditor } from "./components/MatchEditor";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { SimulationButton } from "./components/SimulationButton";
-import { ResultsDisplay } from "./components/ResultsDisplay";
 import { ScenarioAnalysis } from "./components/ScenarioAnalysis";
-import { runSimulation } from "./api/simulation";
-import type { Team, Match, SimulationSettings, SimulationResult } from "./types";
-
-// LEC 2026 Winter Split - Current standings after Week 3 Day 2
-const DEFAULT_TEAMS: Team[] = [
-    { name: "Karmine Corp", wins: 6 },
-    { name: "GIANTX", wins: 5 },
-    { name: "Movistar KOI", wins: 5 },
-    { name: "Natus Vincere", wins: 5 },
-    { name: "Team Vitality", wins: 5 },
-    { name: "Fnatic", wins: 5 },
-    { name: "G2 Esports", wins: 4 },
-    { name: "Los Ratones", wins: 4 },
-    { name: "Shifters", wins: 3 },
-    { name: "SK Gaming", wins: 3 },
-    { name: "Team Heretics", wins: 3 },
-    { name: "Karmine Corp Blue", wins: 1 },
-];
-
-// Remaining matches: Week 3 Mon + Week 4
-const DEFAULT_MATCHES: Match[] = [
-    // Week 3 - Monday 2026-02-02
-    { teamA: "SK Gaming", teamB: "GIANTX" },
-    { teamA: "Natus Vincere", teamB: "Los Ratones" },
-    { teamA: "Team Vitality", teamB: "G2 Esports" },
-    { teamA: "Team Heretics", teamB: "Movistar KOI" },
-    { teamA: "Shifters", teamB: "Karmine Corp" },
-    // Week 4 - Saturday 2026-02-07
-    { teamA: "Team Heretics", teamB: "Fnatic" },
-    { teamA: "Shifters", teamB: "Karmine Corp Blue" },
-    { teamA: "SK Gaming", teamB: "Los Ratones" },
-    { teamA: "Natus Vincere", teamB: "G2 Esports" },
-    { teamA: "Team Vitality", teamB: "Movistar KOI" },
-    { teamA: "Karmine Corp", teamB: "GIANTX" },
-    // Week 4 - Sunday 2026-02-08
-    { teamA: "Team Vitality", teamB: "Los Ratones" },
-    { teamA: "Karmine Corp Blue", teamB: "GIANTX" },
-    { teamA: "SK Gaming", teamB: "Shifters" },
-    { teamA: "Natus Vincere", teamB: "Movistar KOI" },
-    { teamA: "Team Heretics", teamB: "Karmine Corp" },
-    { teamA: "Fnatic", teamB: "G2 Esports" },
-];
+import { UpcomingMatches } from "./components/UpcomingMatches";
+import { PlayoffProbabilities } from "./components/PlayoffProbabilities";
+import { CompletedMatches } from "./components/CompletedMatches";
+import { PlayoffBracket } from "./components/PlayoffBracket";
+import { runSimulation, fetchMatches } from "./api/simulation";
+import type { Team, Match, CompletedMatch, SimulationSettings, SimulationResult } from "./types";
 
 const DEFAULT_SETTINGS: SimulationSettings = {
     numSimulations: 1000000,
@@ -55,127 +17,253 @@ const DEFAULT_SETTINGS: SimulationSettings = {
     format: "bo1",
 };
 
+const AUTO_RUN_SIMS = 200000;
+
+/** Compute adjusted teams/matches/completedMatches after locking in match winners */
+function getAdjustedData(baseTeams: Team[], baseMatches: Match[], baseCompleted: CompletedMatch[], results: Record<number, string>) {
+    const extraWins: Record<string, number> = {};
+    const newCompleted = [...baseCompleted];
+
+    for (const [indexStr, winner] of Object.entries(results)) {
+        const idx = Number(indexStr);
+        if (idx >= 0 && idx < baseMatches.length) {
+            extraWins[winner] = (extraWins[winner] || 0) + 1;
+            const match = baseMatches[idx];
+            newCompleted.push({ teamA: match.teamA, teamB: match.teamB, winner });
+        }
+    }
+
+    const adjustedTeams = baseTeams.map((t) => ({
+        ...t,
+        wins: t.wins + (extraWins[t.name] || 0),
+    }));
+
+    const remainingMatches = baseMatches.filter((_, i) => !(i in results));
+
+    return { adjustedTeams, remainingMatches, completedMatches: newCompleted };
+}
+
 function App() {
-    const [teams, setTeams] = useState<Team[]>(DEFAULT_TEAMS);
-    const [matches, setMatches] = useState<Match[]>(DEFAULT_MATCHES);
+    const [teams, setTeams] = useState<Team[]>([]);
+    const [matches, setMatches] = useState<Match[]>([]);
+    const [completedMatches, setCompletedMatches] = useState<CompletedMatch[]>([]);
     const [settings, setSettings] = useState<SimulationSettings>(DEFAULT_SETTINGS);
     const [isRunning, setIsRunning] = useState(false);
+    const [isLoadingData, setIsLoadingData] = useState(true);
     const [result, setResult] = useState<SimulationResult | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [showConfig, setShowConfig] = useState(false);
+    const [matchResults, setMatchResults] = useState<Record<number, string>>({});
+    const requestIdRef = useRef(0);
 
     const hasInvalidMatches = matches.some((m) => m.teamA === m.teamB);
     const canRunSimulation = teams.length >= 2 && !hasInvalidMatches;
 
-    const handleRunSimulation = async () => {
-        if (!canRunSimulation) return;
+    // Run simulation, discarding stale responses via request counter
+    const triggerSimulation = useCallback(
+        async (simTeams: Team[], simMatches: Match[], simCompleted: CompletedMatch[], numSims: number, cutoff: number) => {
+            const thisRequestId = ++requestIdRef.current;
+            setIsRunning(true);
+            setError(null);
 
-        setIsRunning(true);
-        setError(null);
+            try {
+                const response = await runSimulation({
+                    teams: simTeams,
+                    matches: simMatches,
+                    completed_matches: simCompleted,
+                    num_simulations: numSims,
+                    qualification_cutoff: cutoff,
+                });
+                if (requestIdRef.current === thisRequestId) {
+                    setResult(response);
+                }
+            } catch (err) {
+                if (requestIdRef.current === thisRequestId) {
+                    console.error("Simulation failed:", err);
+                    setError(err instanceof Error ? err.message : "Failed to run simulation.");
+                }
+            } finally {
+                if (requestIdRef.current === thisRequestId) {
+                    setIsRunning(false);
+                }
+            }
+        },
+        [],
+    );
 
-        try {
-            const response = await runSimulation({
-                teams,
-                matches,
-                num_simulations: settings.numSimulations,
-                qualification_cutoff: settings.qualificationCutoff,
-            });
-            setResult(response);
-        } catch (err) {
-            console.error("Simulation failed:", err);
-            setError(err instanceof Error ? err.message : "Failed to run simulation. Make sure the backend is running.");
-        } finally {
-            setIsRunning(false);
+    // Fetch match data from Leaguepedia on load, then auto-run simulation
+    useEffect(() => {
+        let cancelled = false;
+
+        async function loadData() {
+            try {
+                const data = await fetchMatches();
+                if (cancelled) return;
+
+                setTeams(data.teams);
+                setMatches(data.upcoming_matches);
+                setCompletedMatches(data.completed_matches);
+                setIsLoadingData(false);
+
+                // Auto-run simulation with fetched data
+                triggerSimulation(
+                    data.teams,
+                    data.upcoming_matches,
+                    data.completed_matches,
+                    AUTO_RUN_SIMS,
+                    DEFAULT_SETTINGS.qualificationCutoff,
+                );
+            } catch (err) {
+                if (cancelled) return;
+                console.error("Failed to fetch match data from Leaguepedia:", err);
+                setError("Failed to load match data. Check backend connection.");
+                setIsLoadingData(false);
+            }
         }
+
+        loadData();
+        return () => { cancelled = true; };
+    }, [triggerSimulation]);
+
+    // Handle clicking a team as winner in a match
+    const handleSelectWinner = useCallback(
+        (matchIndex: number, winner: string) => {
+            setMatchResults((prev) => {
+                const next = { ...prev };
+                if (next[matchIndex] === winner) {
+                    delete next[matchIndex];
+                } else {
+                    next[matchIndex] = winner;
+                }
+
+                const { adjustedTeams, remainingMatches, completedMatches: merged } = getAdjustedData(teams, matches, completedMatches, next);
+                triggerSimulation(adjustedTeams, remainingMatches, merged, AUTO_RUN_SIMS, settings.qualificationCutoff);
+
+                return next;
+            });
+        },
+        [teams, matches, completedMatches, settings.qualificationCutoff, triggerSimulation],
+    );
+
+    // Manual simulation from configuration panel
+    const handleRunSimulation = () => {
+        if (!canRunSimulation) return;
+        const { adjustedTeams, remainingMatches, completedMatches: merged } = getAdjustedData(teams, matches, completedMatches, matchResults);
+        triggerSimulation(adjustedTeams, remainingMatches, merged, settings.numSimulations, settings.qualificationCutoff);
     };
 
     return (
         <div className="min-h-screen p-4 md:p-8">
             <div className="max-w-7xl mx-auto">
                 {/* Header */}
-                <header className="text-center mb-10 animate-fade-in">
-                    <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border border-[var(--cyan-600)] bg-[var(--cyan-900)]/30 mb-4">
-                        <Zap size={14} className="text-[var(--cyan-400)]" />
-                        <span className="font-display text-xs tracking-wider text-[var(--cyan-400)]">Monte Carlo Engine</span>
-                    </div>
-
-                    <div className="flex items-center justify-center gap-4 mb-3">
-                        <div className="w-16 h-[2px] bg-gradient-to-r from-transparent via-[var(--cyan-400)] to-transparent" />
-                        <Trophy size={40} className="text-[var(--amber-400)] drop-shadow-[0_0_20px_rgba(255,170,0,0.5)]" />
-                        <div className="w-16 h-[2px] bg-gradient-to-r from-transparent via-[var(--cyan-400)] to-transparent" />
-                    </div>
-
-                    <h1 className="font-display text-4xl md:text-5xl font-bold tracking-wider mb-3 glow-text">LEC Playoff Predictor</h1>
-
-                    <p className="font-mono text-[var(--text-secondary)] max-w-xl mx-auto">
-                        High-precision probability simulation for playoff qualification scenarios
-                    </p>
-
-                    <div className="flex items-center justify-center gap-6 mt-6 text-xs font-mono text-[var(--text-muted)]">
-                        <div className="flex items-center gap-2">
-                            <BarChart3 size={14} className="text-[var(--cyan-500)]" />
-                            <span>{settings.numSimulations.toLocaleString()} simulations</span>
-                        </div>
-                        <div className="w-1 h-1 rounded-full bg-[var(--text-muted)]" />
-                        <div>Top {settings.qualificationCutoff} qualify</div>
-                        <div className="w-1 h-1 rounded-full bg-[var(--text-muted)]" />
-                        <div>{teams.length} teams</div>
-                    </div>
+                <header className="mb-8 animate-fade-in">
+                    <h1 className="text-3xl md:text-4xl font-bold mb-2">LEC Playoff Predictor</h1>
+                    <p className="text-[var(--text-secondary)] text-sm">Monte Carlo simulation for playoff qualification scenarios</p>
                 </header>
 
-                {/* Main Grid */}
-                <div className="grid lg:grid-cols-3 gap-6 mb-6">
-                    <div className="lg:col-span-2 animate-fade-in stagger-1">
-                        <TeamTable teams={teams} onChange={setTeams} disabled={isRunning} />
-                    </div>
-                    <div className="animate-fade-in stagger-2">
-                        <SettingsPanel settings={settings} teamCount={teams.length} onChange={setSettings} disabled={isRunning} />
-                    </div>
-                </div>
-
-                <div className="mb-6 animate-fade-in stagger-3">
-                    <MatchEditor matches={matches} teams={teams} onChange={setMatches} disabled={isRunning} />
-                </div>
-
-                <div className="mb-8 animate-fade-in stagger-4">
-                    <SimulationButton onClick={handleRunSimulation} isRunning={isRunning} disabled={!canRunSimulation} />
-                </div>
-
-                {/* Error State */}
-                {error && (
-                    <div className="mb-6 card p-4 border-[var(--red-600)] animate-fade-in">
-                        <div className="flex items-start gap-3">
-                            <div className="p-2 rounded-lg bg-[var(--red-600)]/20">
-                                <AlertCircle className="text-[var(--red-400)]" size={20} />
-                            </div>
-                            <div>
-                                <p className="font-display text-sm font-semibold text-[var(--red-400)] tracking-wide mb-1">Simulation Error</p>
-                                <p className="text-sm text-[var(--red-400)]/80">{error}</p>
-                            </div>
-                        </div>
+                {/* Loading state */}
+                {isLoadingData && (
+                    <div className="flex items-center justify-center py-20">
+                        <Loader2 size={24} className="animate-spin text-[var(--accent)] mr-3" />
+                        <span className="text-[var(--text-secondary)]">Loading match data from Leaguepedia...</span>
                     </div>
                 )}
 
-                {/* Results */}
-                {result && (
-                    <div className="animate-fade-in">
-                        <ResultsDisplay result={result} qualificationCutoff={settings.qualificationCutoff} />
-                        <ScenarioAnalysis
-                            teams={teams}
-                            matches={matches}
-                            qualificationCutoff={settings.qualificationCutoff}
-                            numSimulations={settings.numSimulations}
-                            mainResult={result}
-                        />
-                    </div>
+                {!isLoadingData && (
+                    <>
+                        {/* Main two-column layout: Upcoming matches + Probabilities */}
+                        <div className="grid lg:grid-cols-[300px_1fr] gap-8 mb-8 animate-fade-in">
+                            {/* Left: Upcoming Matches + Previous Results */}
+                            <div className="space-y-6">
+                                <UpcomingMatches matches={matches} matchResults={matchResults} onSelectWinner={handleSelectWinner} />
+                                <CompletedMatches completedMatches={completedMatches} />
+                            </div>
+
+                            {/* Right: Probabilities */}
+                            <div className="relative">
+                                {isRunning && result && (
+                                    <div className="absolute top-0 right-0 z-10 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border)]">
+                                        <Loader2 size={14} className="animate-spin text-[var(--accent)]" />
+                                        <span className="text-xs text-[var(--text-muted)]">Updating...</span>
+                                    </div>
+                                )}
+
+                                {isRunning && !result && (
+                                    <div className="flex items-center justify-center py-20">
+                                        <Loader2 size={24} className="animate-spin text-[var(--accent)] mr-3" />
+                                        <span className="text-[var(--text-secondary)]">Running simulation...</span>
+                                    </div>
+                                )}
+                                {result && <PlayoffProbabilities result={result} qualificationCutoff={settings.qualificationCutoff} />}
+                            </div>
+                        </div>
+
+                        {/* Error State */}
+                        {error && (
+                            <div className="mb-6 card p-4 border-[var(--red)] animate-fade-in">
+                                <div className="flex items-start gap-3">
+                                    <AlertCircle className="text-[var(--red)] flex-shrink-0 mt-0.5" size={18} />
+                                    <div>
+                                        <p className="text-sm font-semibold text-[var(--red)] mb-0.5">Simulation Error</p>
+                                        <p className="text-sm text-[var(--text-secondary)]">{error}</p>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Playoff Bracket */}
+                        <PlayoffBracket />
+
+                        {/* Collapsible Configuration */}
+                        <div className="mb-6 animate-fade-in">
+                            <button
+                                onClick={() => setShowConfig(!showConfig)}
+                                className="flex items-center gap-2 text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors mb-4"
+                            >
+                                {showConfig ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                                Configuration
+                            </button>
+
+                            {showConfig && (
+                                <div className="space-y-6 animate-fade-in">
+                                    <div className="grid lg:grid-cols-3 gap-6">
+                                        <div className="lg:col-span-2">
+                                            <TeamTable teams={teams} onChange={setTeams} disabled={isRunning} />
+                                        </div>
+                                        <div>
+                                            <SettingsPanel settings={settings} teamCount={teams.length} onChange={setSettings} disabled={isRunning} />
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <SimulationButton onClick={handleRunSimulation} isRunning={isRunning} disabled={!canRunSimulation} />
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Scenario Analysis */}
+                        {result && (
+                            <div className="animate-fade-in">
+                                <ScenarioAnalysis
+                                    teams={teams}
+                                    matches={matches}
+                                    completedMatches={completedMatches}
+                                    qualificationCutoff={settings.qualificationCutoff}
+                                    numSimulations={settings.numSimulations}
+                                    mainResult={result}
+                                />
+                            </div>
+                        )}
+                    </>
                 )}
 
                 {/* Footer */}
-                <footer className="mt-16 text-center animate-fade-in">
+                <footer className="mt-16 text-center">
                     <div className="divider mb-6" />
-                    <p className="font-mono text-xs text-[var(--text-muted)]">
-                        Simulations assume 50/50 win probability for all matches. Ties are broken randomly.
+                    <p className="text-xs text-[var(--text-muted)]">
+                        Data from Leaguepedia. Simulations assume 50/50 win probability. Ties broken by H2H, then strength of victory.
                     </p>
-                    <p className="font-display text-[10px] tracking-widest text-[var(--text-muted)] mt-2 opacity-50">ESPORTS COMMAND CENTER</p>
                 </footer>
             </div>
         </div>

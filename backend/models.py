@@ -10,11 +10,23 @@ class Team(BaseModel):
 class Match(BaseModel):
     teamA: str
     teamB: str
+    day: Optional[str] = None
+
+
+class CompletedMatch(BaseModel):
+    teamA: str
+    teamB: str
+    winner: str
+    day: Optional[str] = None
 
 
 class SimulationRequest(BaseModel):
     teams: list[Team]
     matches: list[Match]
+    completed_matches: list[CompletedMatch] = Field(
+        default_factory=list,
+        description="Already played matches with results (for H2H tiebreaker)"
+    )
     num_simulations: int = Field(
         default=200000,
         ge=1000,
@@ -42,6 +54,7 @@ class SimulationResult(BaseModel):
 class ScenarioRequest(BaseModel):
     teams: list[Team]
     matches: list[Match]
+    completed_matches: list[CompletedMatch] = Field(default_factory=list)
     target_team: str = Field(description="Team to analyze scenario for")
     condition: str = Field(
         default="misses_playoffs",
@@ -69,4 +82,37 @@ class ScenarioResult(BaseModel):
     position_distribution: dict[str, list[float]]
     expected_wins: dict[str, float]
     key_matches: list[KeyMatch] = Field(default_factory=list, description="Matches with significant outcome bias in this scenario")
+    execution_time_ms: float
+
+
+class TeamConstraint(BaseModel):
+    team: str
+    condition: str = Field(description="'must_qualify' or 'must_not_qualify'")
+
+
+class ExampleMatchResult(BaseModel):
+    teamA: str
+    teamB: str
+    winner: str
+
+
+class MultiScenarioRequest(BaseModel):
+    teams: list[Team]
+    matches: list[Match]
+    completed_matches: list[CompletedMatch] = Field(default_factory=list)
+    constraints: list[TeamConstraint] = Field(min_length=1)
+    num_simulations: int = Field(default=200000, ge=1000, le=1000000)
+    qualification_cutoff: int = Field(default=8, ge=1)
+
+
+class MultiScenarioResult(BaseModel):
+    constraints: list[TeamConstraint]
+    scenario_probability: float
+    scenario_count: int
+    total_simulations: int
+    qualification_probability: dict[str, float]
+    position_distribution: dict[str, list[float]]
+    expected_wins: dict[str, float]
+    key_matches: list[KeyMatch] = Field(default_factory=list)
+    example_scenario: list[ExampleMatchResult] = Field(default_factory=list)
     execution_time_ms: float
