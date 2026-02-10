@@ -8,7 +8,7 @@ from models import Team, Match, CompletedMatch
 
 # Simple in-memory cache
 _cache: dict[str, tuple[float, dict]] = {}
-CACHE_TTL = 300  # 5 minutes
+CACHE_TTL = 3600  # 1 hour
 
 # Shared client + lock to avoid concurrent requests hitting rate limits
 _client: EsportsClient | None = None
@@ -143,6 +143,7 @@ def fetch_bracket(overview_page: str = "LEC/2026 Season/Versus Playoffs") -> lis
             "teamB": team2,
             "winner": winner,
             "round": tab,
+            "date": row.get("DateTime UTC") or row.get("DateTime_UTC") or "",
         })
 
     _cache[cache_key] = (now, matches)

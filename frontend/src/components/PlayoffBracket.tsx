@@ -1,35 +1,36 @@
-import { useState, useEffect, type ReactNode } from 'react';
-import { Swords, Loader2 } from 'lucide-react';
-import { fetchPlayoffBracket, type BracketMatchData } from '../api/simulation';
+import { useMemo } from 'react';
+import {
+  DoubleEliminationBracket,
+  createTheme,
+} from '@g-loot/react-tournament-brackets';
+import type { MatchComponentProps, MatchType, ParticipantType } from '@g-loot/react-tournament-brackets';
+import { Swords } from 'lucide-react';
+import type { BracketMatchData } from '../api/simulation';
 import { getTeamTag, getTeamLogo } from '../utils/teamTags';
 
-/* ── Data types ─────────────────────────────────────── */
+/* ── Theme ─────────────────────────────────────── */
 
-interface BracketMatch {
-  teamA: string | null;
-  teamB: string | null;
-  winner: string | null;
-  format: string;
-}
+const darkTheme = createTheme({
+  fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
+  transitionTimingFunction: 'ease',
+  disabledColor: '#64748b',
+  roundHeaders: { background: '#151d2e' },
+  matchBackground: { wonColor: '#1a2438', lostColor: '#151d2e' },
+  border: { color: 'rgba(255,255,255,0.08)', highlightedColor: '#3b82f6' },
+  textColor: { highlighted: '#3b82f6', main: '#e8ecf1', dark: '#94a3b8', disabled: '#64748b' },
+  score: {
+    text: { highlightedWonColor: '#22c55e', highlightedLostColor: '#ef4444' },
+    background: { wonColor: 'rgba(34,197,94,0.15)', lostColor: 'rgba(239,68,68,0.15)' },
+  },
+  canvasBackground: 'transparent',
+});
 
-interface ParsedBracket {
-  upperR1: BracketMatch[];   // 4
-  upperR2: BracketMatch[];   // 2
-  upperFinal: BracketMatch;  // Round 4, match 1
-  lowerR1: BracketMatch[];   // 2
-  lowerR2: BracketMatch[];   // 2
-  lowerSemi: BracketMatch;   // Round 3
-  lowerFinal: BracketMatch;  // Round 4, match 2
-  grandFinal: BracketMatch;  // Finals
-}
+/* ── Data transformation ─────────────────────────── */
 
-const empty = (fmt: string): BracketMatch => ({ teamA: null, teamB: null, winner: null, format: fmt });
-
-function parseBracket(raw: BracketMatchData[]): ParsedBracket {
+function transformBracketData(raw: BracketMatchData[]) {
   const rounds: Record<string, BracketMatchData[]> = {};
   for (const m of raw) {
-    const r = m.round || 'Unknown';
-    (rounds[r] ??= []).push(m);
+    (rounds[m.round || 'Unknown'] ??= []).push(m);
   }
 
   const r1 = rounds['Round 1'] ?? [];
@@ -38,238 +39,226 @@ function parseBracket(raw: BracketMatchData[]): ParsedBracket {
   const r4 = rounds['Round 4'] ?? [];
   const finals = rounds['Finals'] ?? [];
 
-  const toMatch = (d: BracketMatchData | undefined, fmt: string): BracketMatch =>
-    d ? { teamA: d.teamA, teamB: d.teamB, winner: d.winner, format: fmt } : empty(fmt);
+  // Reorder UB R1 for bracket visual: 1v8, 4v5, 2v7, 3v6
+  const ubR1Raw = r1.slice(0, 4);
+  const ubR1 = ubR1Raw.length === 4
+    ? [ubR1Raw[3], ubR1Raw[2], ubR1Raw[0], ubR1Raw[1]]
+    : ubR1Raw;
 
-  // R1 schedule order: [0]=2v7, [1]=3v6, [2]=4v5, [3]=1v8, [4]=LR1a, [5]=LR1b
-  // Bracket visual order (top→bottom): 1v8, 4v5, 2v7, 3v6
-  const upperR1Raw = r1.slice(0, 4);
-  const upperR1Reordered = upperR1Raw.length === 4
-    ? [upperR1Raw[3], upperR1Raw[2], upperR1Raw[0], upperR1Raw[1]]
-    : upperR1Raw;
+  const lbR1 = [r1[4], r1[5]];
+  const ubR2 = [r2[0], r2[1]];
+  const lbR2 = [r2[2], r2[3]];
+  const lbSemi = r3[0];
+  const ubFinal = r4[0];
+  const lbFinal = r4[1];
+  const grandFinal = finals[0];
 
-  return {
-    upperR1: upperR1Reordered.map(m => toMatch(m, 'BO3')),
-    upperR2: [toMatch(r2[0], 'BO3'), toMatch(r2[1], 'BO3')],
-    upperFinal: toMatch(r4[0], 'BO5'),
-    lowerR1: [toMatch(r1[4], 'BO3'), toMatch(r1[5], 'BO3')],
-    lowerR2: [toMatch(r2[2], 'BO3'), toMatch(r2[3], 'BO3')],
-    lowerSemi: toMatch(r3[0], 'BO5'),
-    lowerFinal: toMatch(r4[1], 'BO5'),
-    grandFinal: toMatch(finals[0], 'BO5'),
-  };
-}
-
-/* ── Sub-components ─────────────────────────────────── */
-
-function TeamSlot({ team, isWinner, isLoser }: { team: string | null; isWinner: boolean; isLoser: boolean }) {
-  if (!team) {
-    return (
-      <div className="flex items-center gap-1.5 px-2.5 py-1.5">
-        <div className="w-4 h-4 rounded bg-[var(--bg-elevated)] flex-shrink-0" />
-        <span className="text-[11px] text-[var(--text-muted)] italic">TBD</span>
-      </div>
-    );
+  function mkParticipants(m?: BracketMatchData): ParticipantType[] {
+    if (!m) return [
+      { id: 'tbd1', name: 'TBD', isWinner: false, status: null, resultText: null },
+      { id: 'tbd2', name: 'TBD', isWinner: false, status: null, resultText: null },
+    ];
+    return [
+      { id: m.teamA || 'tbd-a', name: m.teamA || 'TBD', isWinner: !!m.winner && m.winner === m.teamA, status: m.winner ? 'PLAYED' : null, resultText: m.winner === m.teamA ? 'W' : m.winner ? 'L' : null },
+      { id: m.teamB || 'tbd-b', name: m.teamB || 'TBD', isWinner: !!m.winner && m.winner === m.teamB, status: m.winner ? 'PLAYED' : null, resultText: m.winner === m.teamB ? 'W' : m.winner ? 'L' : null },
+    ];
   }
-  return (
-    <div className={`flex items-center gap-1.5 px-2.5 py-1.5 transition-colors ${isWinner ? 'bg-[var(--green-muted)]' : ''} ${isLoser ? 'opacity-35' : ''}`}>
-      <img src={getTeamLogo(team)} alt={team} className="w-4 h-4 object-contain flex-shrink-0" />
-      <span className={`text-[11px] font-semibold whitespace-nowrap ${isWinner ? 'text-[var(--green)]' : 'text-[var(--text-primary)]'}`}>
-        {getTeamTag(team)}
-      </span>
-    </div>
-  );
+
+  function mkState(m?: BracketMatchData): string {
+    if (!m) return 'NO_PARTY';
+    if (m.winner) return 'DONE';
+    if (m.teamA && m.teamB) return 'SCHEDULED';
+    return 'NO_PARTY';
+  }
+
+  function mk(id: number, nextMatchId: number | null, m: BracketMatchData | undefined, roundText: string, format: string, nextLooserMatchId?: number): MatchType {
+    return {
+      id,
+      nextMatchId,
+      ...(nextLooserMatchId != null ? { nextLooserMatchId } : {}),
+      tournamentRoundText: roundText,
+      startTime: m?.date || '',
+      state: mkState(m),
+      participants: mkParticipants(m),
+      format,
+    };
+  }
+
+  // Upper bracket: UB R1 → UB R2 → UB Final → Grand Final
+  // Losers drop: UB R1 → LR1, UB R2 → LR2, UB Final → LB Final
+  const upper: MatchType[] = [
+    mk(1, 5, ubR1[0], 'Round 1', 'BO3', 7),
+    mk(2, 5, ubR1[1], 'Round 1', 'BO3', 7),
+    mk(3, 6, ubR1[2], 'Round 1', 'BO3', 8),
+    mk(4, 6, ubR1[3], 'Round 1', 'BO3', 8),
+    mk(5, 9, ubR2[0], 'Round 2', 'BO3', 11),
+    mk(6, 9, ubR2[1], 'Round 2', 'BO3', 12),
+    mk(9, 15, ubFinal, 'UB Final', 'BO5', 14),
+    mk(15, null, grandFinal, 'Grand Final', 'BO5'),
+  ];
+
+  // Lower bracket: LR1 → LR2 → LB Semi → LB Final → Grand Final
+  const lower: MatchType[] = [
+    mk(7, 11, lbR1[0], 'LB Round 1', 'BO3'),
+    mk(8, 12, lbR1[1], 'LB Round 1', 'BO3'),
+    mk(11, 13, lbR2[0], 'LB Round 2', 'BO3'),
+    mk(12, 13, lbR2[1], 'LB Round 2', 'BO3'),
+    mk(13, 14, lbSemi, 'LB Semi', 'BO5'),
+    mk(14, 15, lbFinal, 'LB Final', 'BO5'),
+  ];
+
+  return { upper, lower };
 }
 
-function MatchCard({ match, label }: { match: BracketMatch; label?: string }) {
-  const has = match.winner !== null;
-  return (
-    <div className="flex flex-col items-center flex-shrink-0">
-      {label && <span className="text-[9px] font-semibold text-[var(--text-muted)] uppercase tracking-wider mb-1">{label}</span>}
-      <div className="rounded-md bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden w-[100px]">
-        <TeamSlot team={match.teamA} isWinner={has && match.winner === match.teamA} isLoser={has && match.winner !== match.teamA} />
-        <div className="border-t border-[var(--border)]" />
-        <TeamSlot team={match.teamB} isWinner={has && match.winner === match.teamB} isLoser={has && match.winner !== match.teamB} />
-        <div className="flex justify-center py-0.5 bg-[var(--bg-elevated)] border-t border-[var(--border)]">
-          <span className="text-[9px] font-semibold text-[var(--text-muted)]">{match.format}</span>
-        </div>
-      </div>
-    </div>
-  );
-}
+/* ── Custom Match Component ─────────────────────── */
 
-/** ] bracket connector merging two seeds into one */
-function Connector() {
-  return (
-    <div className="flex flex-col self-stretch w-5 flex-shrink-0">
-      <div className="flex-1 border-t-2 border-r-2 border-[var(--border-hover)] rounded-tr-sm" />
-      <div className="flex-1 border-b-2 border-r-2 border-[var(--border-hover)] rounded-br-sm" />
-    </div>
-  );
-}
-
-function HLine() {
-  return <div className="w-4 border-t-2 border-[var(--border-hover)] flex-shrink-0 self-center" />;
-}
-
-/** Recursive bracket tree node */
-function BracketNode({ match, seedA, seedB, label }: {
-  match: BracketMatch;
-  seedA?: ReactNode;
-  seedB?: ReactNode;
-  label?: string;
+function PartyRow({ party, isWinner, isLoser, isHovered, onMouseEnter, onMouseLeave }: {
+  party: ParticipantType;
+  isWinner: boolean;
+  isLoser: boolean;
+  isHovered: boolean;
+  onMouseEnter: () => void;
+  onMouseLeave: () => void;
 }) {
-  const hasSources = !!(seedA || seedB);
+  const isTBD = !party.name || party.name === 'TBD';
   return (
-    <div className="flex items-center">
-      {hasSources && (
+    <div
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 5,
+        padding: '4px 8px',
+        background: isWinner ? 'rgba(34,197,94,0.15)' : isHovered ? 'rgba(59,130,246,0.08)' : 'transparent',
+        opacity: isLoser ? 0.35 : 1,
+        transition: 'background 0.15s',
+        cursor: 'default',
+      }}
+    >
+      {isTBD ? (
         <>
-          <div className="flex flex-col gap-2">
-            {seedA}
-            {seedB}
-          </div>
-          <Connector />
-          <HLine />
+          <div style={{ width: 14, height: 14, borderRadius: 2, background: '#1f2b42', flexShrink: 0 }} />
+          <span style={{ fontSize: 10, color: '#64748b', fontStyle: 'italic' }}>TBD</span>
+        </>
+      ) : (
+        <>
+          <img src={getTeamLogo(party.name!)} alt="" style={{ width: 14, height: 14, objectFit: 'contain', flexShrink: 0 }} />
+          <span style={{ fontSize: 10, fontWeight: 600, color: isWinner ? '#22c55e' : '#e8ecf1', whiteSpace: 'nowrap' }}>
+            {getTeamTag(party.name!)}
+          </span>
         </>
       )}
-      <MatchCard match={match} label={label} />
     </div>
   );
 }
 
-/* ── Main component ─────────────────────────────────── */
-
-export function PlayoffBracket() {
-  const [bracket, setBracket] = useState<ParsedBracket | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function load() {
-      try {
-        const data = await fetchPlayoffBracket();
-        if (!cancelled) setBracket(parseBracket(data.matches));
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load playoff data');
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    }
-
-    load();
-    return () => { cancelled = true; };
-  }, []);
+function CustomMatch({ match, topParty, bottomParty, topWon, bottomWon, topHovered, bottomHovered, onMouseEnter, onMouseLeave }: MatchComponentProps) {
+  const format = (match as MatchType & { format?: string }).format || '';
 
   return (
-    <div className="mb-8 animate-fade-in">
+    <div style={{
+      background: '#1a2438',
+      border: '1px solid rgba(255,255,255,0.08)',
+      borderRadius: 6,
+      overflow: 'hidden',
+      width: '100%',
+      fontFamily: "'Inter', -apple-system, sans-serif",
+    }}>
+      <PartyRow
+        party={topParty}
+        isWinner={topWon}
+        isLoser={bottomWon}
+        isHovered={topHovered}
+        onMouseEnter={() => onMouseEnter(topParty.id)}
+        onMouseLeave={onMouseLeave}
+      />
+      <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)' }} />
+      <PartyRow
+        party={bottomParty}
+        isWinner={bottomWon}
+        isLoser={topWon}
+        isHovered={bottomHovered}
+        onMouseEnter={() => onMouseEnter(bottomParty.id)}
+        onMouseLeave={onMouseLeave}
+      />
+      {format && (
+        <div style={{
+          borderTop: '1px solid rgba(255,255,255,0.08)',
+          background: '#1f2b42',
+          textAlign: 'center',
+          padding: '1px 0',
+        }}>
+          <span style={{ fontSize: 8, fontWeight: 600, color: '#64748b' }}>{format}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── Main component ─────────────────────────────── */
+
+interface PlayoffBracketProps {
+  matches: BracketMatchData[];
+}
+
+const ROUND_LABELS: Record<string, string[]> = {
+  upper: ['Round 1', 'Round 2', 'UB Final', 'Semi-Final', 'Grand Final'],
+  lower: ['LB Round 1', 'LB Round 2', 'LB Semi', 'LB Final'],
+};
+
+export function PlayoffBracket({ matches: rawMatches }: PlayoffBracketProps) {
+  const bracketData = useMemo(() => transformBracketData(rawMatches), [rawMatches]);
+
+  return (
+    <div>
       <h2 className="text-lg font-bold mb-4 flex items-center gap-2">
         <Swords size={18} className="text-[var(--accent)]" />
         Playoff Bracket
       </h2>
 
-      {isLoading && (
-        <div className="card p-8 flex items-center justify-center gap-2">
-          <Loader2 size={16} className="animate-spin text-[var(--accent)]" />
-          <span className="text-sm text-[var(--text-secondary)]">Loading bracket...</span>
-        </div>
-      )}
-
-      {error && (
-        <div className="card p-4">
-          <p className="text-sm text-[var(--text-muted)]">{error}</p>
-        </div>
-      )}
-
-      {bracket && (
-        <div className="card p-5 overflow-x-auto">
-          {/* ── UPPER BRACKET ── */}
-          <div className="mb-3">
-            <span className="text-[11px] font-semibold text-[var(--accent)] uppercase tracking-wider">Winners Bracket</span>
-          </div>
-          <div className="mb-8">
-            <BracketNode
-              match={bracket.upperFinal}
-              label="UB Final"
-              seedA={
-                <BracketNode
-                  match={bracket.upperR2[0]}
-                  seedA={<MatchCard match={bracket.upperR1[0]} />}
-                  seedB={<MatchCard match={bracket.upperR1[1]} />}
-                />
-              }
-              seedB={
-                <BracketNode
-                  match={bracket.upperR2[1]}
-                  seedA={<MatchCard match={bracket.upperR1[2]} />}
-                  seedB={<MatchCard match={bracket.upperR1[3]} />}
-                />
-              }
-            />
-          </div>
-
-          {/* ── GRAND FINAL ── */}
-          <div className="mb-8 flex items-center justify-center gap-6">
-            <div className="flex-1 h-px bg-[var(--border)]" />
-            <MatchCard match={bracket.grandFinal} label="Grand Final" />
-            <div className="flex-1 h-px bg-[var(--border)]" />
-          </div>
-
-          {/* ── LOWER BRACKET ── */}
-          <div className="mb-3">
-            <span className="text-[11px] font-semibold text-[var(--red)] uppercase tracking-wider">Losers Bracket</span>
-          </div>
-          <div className="flex items-center gap-0">
-            {/* LR1 → LR2 */}
-            <BracketNode
-              match={bracket.lowerR2[0]}
-              seedA={<MatchCard match={bracket.lowerR1[0]} />}
-              seedB={
-                <div className="w-[100px] flex-shrink-0 flex items-center justify-center">
-                  <span className="text-[10px] text-[var(--text-muted)] italic">UB R2 loser</span>
-                </div>
-              }
-            />
-            <div className="mx-1" />
-            <BracketNode
-              match={bracket.lowerR2[1]}
-              seedA={<MatchCard match={bracket.lowerR1[1]} />}
-              seedB={
-                <div className="w-[100px] flex-shrink-0 flex items-center justify-center">
-                  <span className="text-[10px] text-[var(--text-muted)] italic">UB R2 loser</span>
-                </div>
-              }
-            />
-          </div>
-
-          <div className="flex items-center gap-0 mt-4">
-            {/* LR2 winners → LB Semi → LB Final */}
-            <BracketNode
-              match={bracket.lowerFinal}
-              label="LB Final"
-              seedA={
-                <BracketNode
-                  match={bracket.lowerSemi}
-                  label="LB Semi"
-                />
-              }
-              seedB={
-                <div className="w-[100px] flex-shrink-0 flex items-center justify-center">
-                  <span className="text-[10px] text-[var(--text-muted)] italic">UB Final loser</span>
-                </div>
-              }
-            />
-          </div>
-
-          {/* ── Round labels ── */}
-          <div className="mt-6 pt-3 border-t border-[var(--border)] flex justify-between px-2">
-            {['Round 1', 'Round 2', 'UB Final / LB Semi', 'LB Final', 'Grand Final'].map(label => (
-              <span key={label} className="text-[10px] text-[var(--text-muted)] font-medium">{label}</span>
-            ))}
-          </div>
-        </div>
-      )}
+      <div className="card p-5 overflow-x-auto">
+        <DoubleEliminationBracket
+          matches={bracketData}
+          matchComponent={CustomMatch}
+          theme={darkTheme}
+          options={{
+            style: {
+              width: 140,
+              boxHeight: 75,
+              spaceBetweenColumns: 48,
+              spaceBetweenRows: 12,
+              connectorColor: 'rgba(255,255,255,0.2)',
+              connectorColorHighlight: '#3b82f6',
+              roundHeader: {
+                isShown: true,
+                height: 28,
+                marginBottom: 8,
+                fontSize: 10,
+                fontColor: '#94a3b8',
+                backgroundColor: '#1a2438',
+                fontFamily: "'Inter', sans-serif",
+                roundTextGenerator: (round, totalRounds) => {
+                  // The library calls this for upper and lower separately
+                  // Upper has 5 rounds, lower has 4
+                  const labels = totalRounds >= 5 ? ROUND_LABELS.upper : ROUND_LABELS.lower;
+                  return labels[round - 1] || `Round ${round}`;
+                },
+              },
+            },
+          }}
+          svgWrapper={({ children, ...props }) => (
+            <svg
+              width={props.bracketWidth}
+              height={props.bracketHeight}
+              viewBox={`0 0 ${props.bracketWidth} ${props.bracketHeight}`}
+              style={{ background: 'transparent' }}
+            >
+              {children}
+            </svg>
+          )}
+        />
+      </div>
     </div>
   );
 }

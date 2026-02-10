@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { AlertCircle, ChevronDown, ChevronUp, Loader2 } from "lucide-react";
+import { AlertCircle, Calendar, ChevronDown, ChevronUp, Loader2, Swords, BarChart3 } from "lucide-react";
 import { TeamTable } from "./components/TeamTable";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { SimulationButton } from "./components/SimulationButton";
@@ -8,7 +8,8 @@ import { UpcomingMatches } from "./components/UpcomingMatches";
 import { PlayoffProbabilities } from "./components/PlayoffProbabilities";
 import { CompletedMatches } from "./components/CompletedMatches";
 import { PlayoffBracket } from "./components/PlayoffBracket";
-import { runSimulation, fetchMatches } from "./api/simulation";
+import { runSimulation, fetchMatches, fetchPlayoffBracket, getCached, type BracketMatchData, type MatchesResponse, type BracketResponse } from "./api/simulation";
+import { getTeamTag, getTeamLogo } from "./utils/teamTags";
 import type { Team, Match, CompletedMatch, SimulationSettings, SimulationResult } from "./types";
 
 const DEFAULT_SETTINGS: SimulationSettings = {
@@ -54,6 +55,8 @@ function App() {
     const [error, setError] = useState<string | null>(null);
     const [showConfig, setShowConfig] = useState(false);
     const [matchResults, setMatchResults] = useState<Record<number, string>>({});
+    const [bracketMatches, setBracketMatches] = useState<BracketMatchData[]>([]);
+    const [activeTab, setActiveTab] = useState<"playoffs" | "predictions">("playoffs");
     const requestIdRef = useRef(0);
 
     const hasInvalidMatches = matches.some((m) => m.teamA === m.teamB);
@@ -91,37 +94,65 @@ function App() {
         [],
     );
 
-    // Fetch match data from Leaguepedia on load, then auto-run simulation
+    // Load data with stale-while-revalidate: show cached data instantly, refresh in background if stale
     useEffect(() => {
         let cancelled = false;
 
-        async function loadData() {
+        function applyData(data: MatchesResponse, bracketData: BracketResponse) {
+            if (cancelled) return;
+            setTeams(data.teams);
+            setMatches(data.upcoming_matches);
+            setCompletedMatches(data.completed_matches);
+            setBracketMatches(bracketData.matches);
+            setIsLoadingData(false);
+
+            triggerSimulation(
+                data.teams,
+                data.upcoming_matches,
+                data.completed_matches,
+                AUTO_RUN_SIMS,
+                DEFAULT_SETTINGS.qualificationCutoff,
+            );
+        }
+
+        async function fetchFresh() {
             try {
-                const data = await fetchMatches();
-                if (cancelled) return;
-
-                setTeams(data.teams);
-                setMatches(data.upcoming_matches);
-                setCompletedMatches(data.completed_matches);
-                setIsLoadingData(false);
-
-                // Auto-run simulation with fetched data
-                triggerSimulation(
-                    data.teams,
-                    data.upcoming_matches,
-                    data.completed_matches,
-                    AUTO_RUN_SIMS,
-                    DEFAULT_SETTINGS.qualificationCutoff,
-                );
+                const [data, bracketData] = await Promise.all([
+                    fetchMatches(),
+                    fetchPlayoffBracket().catch(() => ({ matches: [] as BracketMatchData[] })),
+                ]);
+                applyData(data, bracketData);
             } catch (err) {
                 if (cancelled) return;
-                console.error("Failed to fetch match data from Leaguepedia:", err);
-                setError("Failed to load match data. Check backend connection.");
-                setIsLoadingData(false);
+                // Only show error if we have no cached data to fall back on
+                if (isLoadingData) {
+                    console.error("Failed to fetch match data from Leaguepedia:", err);
+                    setError("Failed to load match data. Check backend connection.");
+                    setIsLoadingData(false);
+                }
             }
         }
 
-        loadData();
+        // Try cache first
+        const cachedMatches = getCached<MatchesResponse>('matches');
+        const cachedBracket = getCached<BracketResponse>('bracket');
+
+        if (cachedMatches) {
+            // Serve cached data immediately (instant load, no spinner)
+            applyData(
+                cachedMatches.data,
+                cachedBracket?.data ?? { matches: [] },
+            );
+
+            // Refresh in background only if stale
+            if (cachedMatches.stale || (cachedBracket?.stale ?? true)) {
+                fetchFresh();
+            }
+        } else {
+            // No cache -- fetch from API (shows loading spinner)
+            fetchFresh();
+        }
+
         return () => { cancelled = true; };
     }, [triggerSimulation]);
 
@@ -171,33 +202,6 @@ function App() {
 
                 {!isLoadingData && (
                     <>
-                        {/* Main two-column layout: Upcoming matches + Probabilities */}
-                        <div className="grid lg:grid-cols-[300px_1fr] gap-8 mb-8 animate-fade-in">
-                            {/* Left: Upcoming Matches + Previous Results */}
-                            <div className="space-y-6">
-                                <UpcomingMatches matches={matches} matchResults={matchResults} onSelectWinner={handleSelectWinner} />
-                                <CompletedMatches completedMatches={completedMatches} />
-                            </div>
-
-                            {/* Right: Probabilities */}
-                            <div className="relative">
-                                {isRunning && result && (
-                                    <div className="absolute top-0 right-0 z-10 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border)]">
-                                        <Loader2 size={14} className="animate-spin text-[var(--accent)]" />
-                                        <span className="text-xs text-[var(--text-muted)]">Updating...</span>
-                                    </div>
-                                )}
-
-                                {isRunning && !result && (
-                                    <div className="flex items-center justify-center py-20">
-                                        <Loader2 size={24} className="animate-spin text-[var(--accent)] mr-3" />
-                                        <span className="text-[var(--text-secondary)]">Running simulation...</span>
-                                    </div>
-                                )}
-                                {result && <PlayoffProbabilities result={result} qualificationCutoff={settings.qualificationCutoff} />}
-                            </div>
-                        </div>
-
                         {/* Error State */}
                         {error && (
                             <div className="mb-6 card p-4 border-[var(--red)] animate-fade-in">
@@ -211,48 +215,182 @@ function App() {
                             </div>
                         )}
 
-                        {/* Playoff Bracket */}
-                        <PlayoffBracket />
-
-                        {/* Collapsible Configuration */}
-                        <div className="mb-6 animate-fade-in">
+                        {/* Tab navigation */}
+                        <div className="flex gap-1 mb-8 border-b border-[var(--border)] animate-fade-in">
                             <button
-                                onClick={() => setShowConfig(!showConfig)}
-                                className="flex items-center gap-2 text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors mb-4"
+                                onClick={() => setActiveTab("playoffs")}
+                                className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium transition-colors border-b-2 -mb-px cursor-pointer ${
+                                    activeTab === "playoffs"
+                                        ? "border-[var(--accent)] text-[var(--accent)]"
+                                        : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                }`}
                             >
-                                {showConfig ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                                Configuration
+                                <Swords size={16} />
+                                Playoffs
                             </button>
-
-                            {showConfig && (
-                                <div className="space-y-6 animate-fade-in">
-                                    <div className="grid lg:grid-cols-3 gap-6">
-                                        <div className="lg:col-span-2">
-                                            <TeamTable teams={teams} onChange={setTeams} disabled={isRunning} />
-                                        </div>
-                                        <div>
-                                            <SettingsPanel settings={settings} teamCount={teams.length} onChange={setSettings} disabled={isRunning} />
-                                        </div>
-                                    </div>
-
-                                    <div>
-                                        <SimulationButton onClick={handleRunSimulation} isRunning={isRunning} disabled={!canRunSimulation} />
-                                    </div>
-                                </div>
-                            )}
+                            <button
+                                onClick={() => setActiveTab("predictions")}
+                                className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium transition-colors border-b-2 -mb-px cursor-pointer ${
+                                    activeTab === "predictions"
+                                        ? "border-[var(--accent)] text-[var(--accent)]"
+                                        : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                }`}
+                            >
+                                <BarChart3 size={16} />
+                                Predictions
+                            </button>
                         </div>
 
-                        {/* Scenario Analysis */}
-                        {result && (
+                        {/* ── Playoffs Tab ── */}
+                        {activeTab === "playoffs" && (
                             <div className="animate-fade-in">
-                                <ScenarioAnalysis
-                                    teams={teams}
-                                    matches={matches}
-                                    completedMatches={completedMatches}
-                                    qualificationCutoff={settings.qualificationCutoff}
-                                    numSimulations={settings.numSimulations}
-                                    mainResult={result}
-                                />
+                                {bracketMatches.length > 0 ? (
+                                    <div className="grid lg:grid-cols-[280px_1fr] gap-6 mb-8">
+                                        {/* Left: Upcoming playoff matches stacked vertically */}
+                                        {(() => {
+                                            const upcoming = bracketMatches.filter(m => m.teamA && m.teamB && !m.winner);
+                                            if (upcoming.length === 0) return <div />;
+
+                                            const formatDate = (dateStr?: string) => {
+                                                if (!dateStr) return null;
+                                                try {
+                                                    const d = new Date(dateStr);
+                                                    if (isNaN(d.getTime())) return null;
+                                                    return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+                                                } catch { return null; }
+                                            };
+
+                                            const grouped = new Map<string, BracketMatchData[]>();
+                                            for (const m of upcoming) {
+                                                const dayKey = formatDate(m.date) ?? m.round ?? "Unknown";
+                                                if (!grouped.has(dayKey)) grouped.set(dayKey, []);
+                                                grouped.get(dayKey)!.push(m);
+                                            }
+
+                                            return (
+                                                <div>
+                                                    <h2 className="text-lg font-bold mb-4 flex items-center gap-2">
+                                                        <Calendar size={18} className="text-[var(--accent)]" />
+                                                        Upcoming Matches
+                                                    </h2>
+                                                    <div className="space-y-4">
+                                                        {Array.from(grouped.entries()).map(([label, dayMatches]) => (
+                                                            <div key={label} className="rounded-xl bg-[var(--bg-card)] border border-[var(--border)] p-4">
+                                                                <span className="text-xs font-semibold tracking-wide text-[var(--accent)] uppercase">{label}</span>
+                                                                <div className="mt-2 space-y-1.5">
+                                                                    {dayMatches.map((m, i) => (
+                                                                        <div key={i}>
+                                                                            <div className="flex items-center rounded-lg bg-[var(--bg-surface)] border border-[var(--border)] overflow-hidden">
+                                                                                <div className="flex items-center justify-center gap-1.5 px-3 py-2">
+                                                                                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                                                                                        {getTeamTag(m.teamA!)}
+                                                                                    </span>
+                                                                                    <img src={getTeamLogo(m.teamA!)} alt={m.teamA!} className="w-5 h-5 object-contain" />
+                                                                                </div>
+                                                                                <span className="text-[10px] text-[var(--text-muted)] px-1.5">vs</span>
+                                                                                <div className="flex items-center justify-center gap-1.5 px-3 py-2">
+                                                                                    <img src={getTeamLogo(m.teamB!)} alt={m.teamB!} className="w-5 h-5 object-contain" />
+                                                                                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                                                                                        {getTeamTag(m.teamB!)}
+                                                                                    </span>
+                                                                                </div>
+                                                                            </div>
+                                                                            <div className="flex items-center justify-center mt-0.5">
+                                                                                <span className="text-[10px] text-[var(--text-muted)]">{m.round}</span>
+                                                                            </div>
+                                                                        </div>
+                                                                    ))}
+                                                                </div>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })()}
+
+                                        {/* Right: Bracket */}
+                                        <PlayoffBracket matches={bracketMatches} />
+                                    </div>
+                                ) : (
+                                    <div className="card p-8 text-center">
+                                        <p className="text-sm text-[var(--text-muted)]">Playoff bracket data not available yet.</p>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* ── Predictions Tab ── */}
+                        {activeTab === "predictions" && (
+                            <div className="animate-fade-in">
+                                <div className="grid lg:grid-cols-[300px_1fr] gap-8 mb-8">
+                                    {/* Left: Remaining regular season matches + Previous Results */}
+                                    <div className="space-y-6">
+                                        {matches.length > 0 && (
+                                            <UpcomingMatches matches={matches} matchResults={matchResults} onSelectWinner={handleSelectWinner} />
+                                        )}
+                                        <CompletedMatches completedMatches={completedMatches} />
+                                    </div>
+
+                                    {/* Right: Probabilities + Configuration */}
+                                    <div className="space-y-6">
+                                        <div className="relative">
+                                            {isRunning && result && (
+                                                <div className="absolute top-0 right-0 z-10 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border)]">
+                                                    <Loader2 size={14} className="animate-spin text-[var(--accent)]" />
+                                                    <span className="text-xs text-[var(--text-muted)]">Updating...</span>
+                                                </div>
+                                            )}
+
+                                            {isRunning && !result && (
+                                                <div className="flex items-center justify-center py-20">
+                                                    <Loader2 size={24} className="animate-spin text-[var(--accent)] mr-3" />
+                                                    <span className="text-[var(--text-secondary)]">Running simulation...</span>
+                                                </div>
+                                            )}
+                                            {result && <PlayoffProbabilities result={result} qualificationCutoff={settings.qualificationCutoff} />}
+                                        </div>
+
+                                        {/* Configuration */}
+                                        <div>
+                                            <button
+                                                onClick={() => setShowConfig(!showConfig)}
+                                                className="flex items-center gap-2 text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors mb-4"
+                                            >
+                                                {showConfig ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                                                Configuration
+                                            </button>
+
+                                            {showConfig && (
+                                                <div className="space-y-6 animate-fade-in">
+                                                    <div className="grid lg:grid-cols-3 gap-6">
+                                                        <div className="lg:col-span-2">
+                                                            <TeamTable teams={teams} onChange={setTeams} disabled={isRunning} />
+                                                        </div>
+                                                        <div>
+                                                            <SettingsPanel settings={settings} teamCount={teams.length} onChange={setSettings} disabled={isRunning} />
+                                                        </div>
+                                                    </div>
+
+                                                    <div>
+                                                        <SimulationButton onClick={handleRunSimulation} isRunning={isRunning} disabled={!canRunSimulation} />
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Scenario Analysis */}
+                                {result && (
+                                    <ScenarioAnalysis
+                                        teams={teams}
+                                        matches={matches}
+                                        completedMatches={completedMatches}
+                                        qualificationCutoff={settings.qualificationCutoff}
+                                        numSimulations={settings.numSimulations}
+                                        mainResult={result}
+                                    />
+                                )}
                             </div>
                         )}
                     </>
