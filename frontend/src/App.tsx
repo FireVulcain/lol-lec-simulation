@@ -50,7 +50,9 @@ function App() {
     const [completedMatches, setCompletedMatches] = useState<CompletedMatch[]>([]);
     const [settings, setSettings] = useState<SimulationSettings>(DEFAULT_SETTINGS);
     const [isRunning, setIsRunning] = useState(false);
-    const [isLoadingData, setIsLoadingData] = useState(true);
+    const [isLoadingBracket, setIsLoadingBracket] = useState(true);
+    const [isLoadingMatches, setIsLoadingMatches] = useState(false);
+    const matchesLoadedRef = useRef(false);
     const [result, setResult] = useState<SimulationResult | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [showConfig, setShowConfig] = useState(false);
@@ -94,17 +96,51 @@ function App() {
         [],
     );
 
-    // Load data with stale-while-revalidate: show cached data instantly, refresh in background if stale
+    // Load bracket data on mount (playoffs tab is default)
     useEffect(() => {
         let cancelled = false;
 
-        function applyData(data: MatchesResponse, bracketData: BracketResponse) {
+        async function fetchBracketFresh() {
+            try {
+                const bracketData = await fetchPlayoffBracket();
+                if (!cancelled) {
+                    setBracketMatches(bracketData.matches);
+                    setIsLoadingBracket(false);
+                }
+            } catch (err) {
+                if (!cancelled) {
+                    console.error("Failed to fetch bracket data:", err);
+                    setIsLoadingBracket(false);
+                }
+            }
+        }
+
+        const cached = getCached<BracketResponse>('bracket');
+        if (cached) {
+            setBracketMatches(cached.data.matches);
+            setIsLoadingBracket(false);
+            if (cached.stale) fetchBracketFresh();
+        } else {
+            fetchBracketFresh();
+        }
+
+        return () => { cancelled = true; };
+    }, []);
+
+    // Load matches/teams data lazily when predictions tab is first opened
+    useEffect(() => {
+        if (activeTab !== "predictions" || matchesLoadedRef.current) return;
+
+        let cancelled = false;
+        setIsLoadingMatches(true);
+
+        function applyMatchesData(data: MatchesResponse) {
             if (cancelled) return;
             setTeams(data.teams);
             setMatches(data.upcoming_matches);
             setCompletedMatches(data.completed_matches);
-            setBracketMatches(bracketData.matches);
-            setIsLoadingData(false);
+            matchesLoadedRef.current = true;
+            setIsLoadingMatches(false);
 
             triggerSimulation(
                 data.teams,
@@ -115,46 +151,29 @@ function App() {
             );
         }
 
-        async function fetchFresh() {
+        async function fetchMatchesFresh() {
             try {
-                const [data, bracketData] = await Promise.all([
-                    fetchMatches(),
-                    fetchPlayoffBracket().catch(() => ({ matches: [] as BracketMatchData[] })),
-                ]);
-                applyData(data, bracketData);
+                const data = await fetchMatches();
+                applyMatchesData(data);
             } catch (err) {
-                if (cancelled) return;
-                // Only show error if we have no cached data to fall back on
-                if (isLoadingData) {
-                    console.error("Failed to fetch match data from Leaguepedia:", err);
+                if (!cancelled) {
+                    console.error("Failed to fetch match data:", err);
                     setError("Failed to load match data. Check backend connection.");
-                    setIsLoadingData(false);
+                    setIsLoadingMatches(false);
                 }
             }
         }
 
-        // Try cache first
-        const cachedMatches = getCached<MatchesResponse>('matches');
-        const cachedBracket = getCached<BracketResponse>('bracket');
-
-        if (cachedMatches) {
-            // Serve cached data immediately (instant load, no spinner)
-            applyData(
-                cachedMatches.data,
-                cachedBracket?.data ?? { matches: [] },
-            );
-
-            // Refresh in background only if stale
-            if (cachedMatches.stale || (cachedBracket?.stale ?? true)) {
-                fetchFresh();
-            }
+        const cached = getCached<MatchesResponse>('matches');
+        if (cached) {
+            applyMatchesData(cached.data);
+            if (cached.stale) fetchMatchesFresh();
         } else {
-            // No cache -- fetch from API (shows loading spinner)
-            fetchFresh();
+            fetchMatchesFresh();
         }
 
         return () => { cancelled = true; };
-    }, [triggerSimulation]);
+    }, [activeTab, triggerSimulation]);
 
     // Handle clicking a team as winner in a match
     const handleSelectWinner = useCallback(
@@ -193,14 +212,14 @@ function App() {
                 </header>
 
                 {/* Loading state */}
-                {isLoadingData && (
+                {isLoadingBracket && (
                     <div className="flex items-center justify-center py-20">
                         <Loader2 size={24} className="animate-spin text-[var(--accent)] mr-3" />
-                        <span className="text-[var(--text-secondary)]">Loading match data from Leaguepedia...</span>
+                        <span className="text-[var(--text-secondary)]">Loading playoff data from Leaguepedia...</span>
                     </div>
                 )}
 
-                {!isLoadingData && (
+                {!isLoadingBracket && (
                     <>
                         {/* Error State */}
                         {error && (
@@ -322,74 +341,84 @@ function App() {
                         {/* ── Predictions Tab ── */}
                         {activeTab === "predictions" && (
                             <div className="animate-fade-in">
-                                <div className="grid lg:grid-cols-[300px_1fr] gap-8 mb-8">
-                                    {/* Left: Remaining regular season matches + Previous Results */}
-                                    <div className="space-y-6">
-                                        {matches.length > 0 && (
-                                            <UpcomingMatches matches={matches} matchResults={matchResults} onSelectWinner={handleSelectWinner} />
+                                {isLoadingMatches && (
+                                    <div className="flex items-center justify-center py-20">
+                                        <Loader2 size={24} className="animate-spin text-[var(--accent)] mr-3" />
+                                        <span className="text-[var(--text-secondary)]">Loading match data from Leaguepedia...</span>
+                                    </div>
+                                )}
+                                {!isLoadingMatches && (
+                                    <>
+                                        <div className="grid lg:grid-cols-[300px_1fr] gap-8 mb-8">
+                                            {/* Left: Remaining regular season matches + Previous Results */}
+                                            <div className="space-y-6">
+                                                {matches.length > 0 && (
+                                                    <UpcomingMatches matches={matches} matchResults={matchResults} onSelectWinner={handleSelectWinner} />
+                                                )}
+                                                <CompletedMatches completedMatches={completedMatches} />
+                                            </div>
+
+                                            {/* Right: Probabilities + Configuration */}
+                                            <div className="space-y-6">
+                                                <div className="relative">
+                                                    {isRunning && result && (
+                                                        <div className="absolute top-0 right-0 z-10 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border)]">
+                                                            <Loader2 size={14} className="animate-spin text-[var(--accent)]" />
+                                                            <span className="text-xs text-[var(--text-muted)]">Updating...</span>
+                                                        </div>
+                                                    )}
+
+                                                    {isRunning && !result && (
+                                                        <div className="flex items-center justify-center py-20">
+                                                            <Loader2 size={24} className="animate-spin text-[var(--accent)] mr-3" />
+                                                            <span className="text-[var(--text-secondary)]">Running simulation...</span>
+                                                        </div>
+                                                    )}
+                                                    {result && <PlayoffProbabilities result={result} qualificationCutoff={settings.qualificationCutoff} />}
+                                                </div>
+
+                                                {/* Configuration */}
+                                                <div>
+                                                    <button
+                                                        onClick={() => setShowConfig(!showConfig)}
+                                                        className="flex items-center gap-2 text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors mb-4"
+                                                    >
+                                                        {showConfig ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                                                        Configuration
+                                                    </button>
+
+                                                    {showConfig && (
+                                                        <div className="space-y-6 animate-fade-in">
+                                                            <div className="grid lg:grid-cols-3 gap-6">
+                                                                <div className="lg:col-span-2">
+                                                                    <TeamTable teams={teams} onChange={setTeams} disabled={isRunning} />
+                                                                </div>
+                                                                <div>
+                                                                    <SettingsPanel settings={settings} teamCount={teams.length} onChange={setSettings} disabled={isRunning} />
+                                                                </div>
+                                                            </div>
+
+                                                            <div>
+                                                                <SimulationButton onClick={handleRunSimulation} isRunning={isRunning} disabled={!canRunSimulation} />
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* Scenario Analysis */}
+                                        {result && (
+                                            <ScenarioAnalysis
+                                                teams={teams}
+                                                matches={matches}
+                                                completedMatches={completedMatches}
+                                                qualificationCutoff={settings.qualificationCutoff}
+                                                numSimulations={settings.numSimulations}
+                                                mainResult={result}
+                                            />
                                         )}
-                                        <CompletedMatches completedMatches={completedMatches} />
-                                    </div>
-
-                                    {/* Right: Probabilities + Configuration */}
-                                    <div className="space-y-6">
-                                        <div className="relative">
-                                            {isRunning && result && (
-                                                <div className="absolute top-0 right-0 z-10 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border)]">
-                                                    <Loader2 size={14} className="animate-spin text-[var(--accent)]" />
-                                                    <span className="text-xs text-[var(--text-muted)]">Updating...</span>
-                                                </div>
-                                            )}
-
-                                            {isRunning && !result && (
-                                                <div className="flex items-center justify-center py-20">
-                                                    <Loader2 size={24} className="animate-spin text-[var(--accent)] mr-3" />
-                                                    <span className="text-[var(--text-secondary)]">Running simulation...</span>
-                                                </div>
-                                            )}
-                                            {result && <PlayoffProbabilities result={result} qualificationCutoff={settings.qualificationCutoff} />}
-                                        </div>
-
-                                        {/* Configuration */}
-                                        <div>
-                                            <button
-                                                onClick={() => setShowConfig(!showConfig)}
-                                                className="flex items-center gap-2 text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors mb-4"
-                                            >
-                                                {showConfig ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                                                Configuration
-                                            </button>
-
-                                            {showConfig && (
-                                                <div className="space-y-6 animate-fade-in">
-                                                    <div className="grid lg:grid-cols-3 gap-6">
-                                                        <div className="lg:col-span-2">
-                                                            <TeamTable teams={teams} onChange={setTeams} disabled={isRunning} />
-                                                        </div>
-                                                        <div>
-                                                            <SettingsPanel settings={settings} teamCount={teams.length} onChange={setSettings} disabled={isRunning} />
-                                                        </div>
-                                                    </div>
-
-                                                    <div>
-                                                        <SimulationButton onClick={handleRunSimulation} isRunning={isRunning} disabled={!canRunSimulation} />
-                                                    </div>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-                                </div>
-
-                                {/* Scenario Analysis */}
-                                {result && (
-                                    <ScenarioAnalysis
-                                        teams={teams}
-                                        matches={matches}
-                                        completedMatches={completedMatches}
-                                        qualificationCutoff={settings.qualificationCutoff}
-                                        numSimulations={settings.numSimulations}
-                                        mainResult={result}
-                                    />
+                                    </>
                                 )}
                             </div>
                         )}
